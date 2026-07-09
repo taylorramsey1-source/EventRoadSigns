@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""
+make_overhead_sign.py
+
+Generate a scalable SVG overhead lane guidance sign.
+
+Defaults match the embedded configuration. Run with -h for options.
+
+Example:
+    python3 scripts/make_overhead_sign.py
+    python3 scripts/make_overhead_sign.py --output sign.svg --width 120 --height 48
+
+Output:
+    sign.svg (or the file you specify)
+
+Notes:
+- Replace FONT_FAMILY with an installed FHWA/Highway Gothic or Clearview font for production.
+- Replace text wheelchair icon with official MUTCD symbol paths for certified use.
+"""
+from __future__ import annotations
+import math
+import argparse
+from math import hypot
+from typing import Dict
+
+# ---------- CONFIG (EDIT THESE) ----------
+SIGN_WIDTH_IN = 120.0     # inches (default)
+SIGN_HEIGHT_IN = 48.0     # inches (default)
+DPI = 96.0                # px per inch (for converting inches to px in SVG)
+
+BG_COLOR = "#0b6a44"      # guide sign green
+FG_COLOR = "#FFFFFF"      # white
+
+FONT_FAMILY = "FHWA, 'Clearview', 'Arial Narrow', Arial, sans-serif"
+TOP_LEGEND_LETTER_HEIGHT_IN = 8.0
+SUB_LEGEND_LETTER_HEIGHT_IN = 5.0
+
+APPROACH_LANES = 2
+DOWNSTREAM_LANES = 4
+
+APPROACH_TO_DOWNSTREAM: Dict[int,int] = {
+    0: 2,
+    1: 3,
+}
+
+DOWNSTREAM_LABELS = {
+    3: "HANDICAP ♿\nPREPAID PREMIUM",
+    2: "GENERAL\nADMISSION",
+}
+
+LEGEND_LINES = [
+    "EVENT PARKING",
+    "LEFT LANES - TURN LEFT"
+]
+
+MARGIN_IN = 3.0
+LANE_SEPARATOR_WIDTH_IN = 0.5
+BORDER_RADIUS_IN = 1.0
+# ---------- END CONFIG ----------
+
+def in_to_px(val_in: float, dpi: float) -> float:
+    return val_in * dpi
+
+def svg_header(w_px: float, h_px: float) -> str:
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_px}px" height="{h_px}px" '
+            f'viewBox="0 0 {w_px} {h_px}" xmlns:xlink="http://www.w3.org/1999/xlink">\n')
+
+def svg_footer() -> str:
+    return "</svg>\n"
+
+def rect(x, y, w, h, rx=0, fill=None, stroke=None, stroke_w=1) -> str:
+    stroke_attr = f' stroke="{stroke}" stroke-width="{stroke_w}"' if stroke else ""
+    rx_attr = f' rx="{rx}" ry="{rx}"' if rx and rx > 0 else ""
+    fill_attr = f' fill="{fill}"' if fill else ' fill="none"'
+    return f'<rect x="{x}" y="{y}" width="{w}" height="{h}"{rx_attr}{fill_attr}{stroke_attr} />\n'
+
+def text(x, y, content, font_px, anchor="middle", weight="bold", line_height_px=None) -> str:
+    lines = str(content).split("\n")
+    if line_height_px is None:
+        line_height_px = font_px * 1.05
+    # Use style attribute (font family may include commas)
+    out = (f'<text x="{x}" y="{y}" text-anchor="{anchor}" '
+           f'style="font-family:{FONT_FAMILY}; font-size:{font_px}px; font-weight:{weight}; fill:{FG_COLOR};">\n')
+    n = len(lines)
+    start_offset = - (n - 1) / 2.0 * line_height_px
+    for i, line in enumerate(lines):
+        dy = start_offset + i * line_height_px
+        # tspan dy is relative; specify dx via x attribute to keep centering
+        out += f'  <tspan x="{x}" dy="{dy}px">{line}</tspan>\n'
+    out += '</text>\n'
+    return out
+
+def line(x1, y1, x2, y2, stroke, stroke_w, dasharray=None) -> str:
+    dash = f' stroke-dasharray="{dasharray}"' if dasharray else ""
+    return (f'<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{stroke}" '
+            f'stroke-width="{stroke_w}"{dash} />\n')
+
+def path(d, fill="none", stroke=None, stroke_w=1, transform=None) -> str:
+    stroke_attr = f' stroke="{stroke}" stroke-width="{stroke_w}"' if stroke else ""
+    transform_attr = f' transform="{transform}"' if transform else ""
+    fill_attr = f' fill="{fill}"' if fill else ' fill="none"'
+    return f'<path d="{d}"{fill_attr}{stroke_attr}{transform_attr} />\n'
+
+def cubic_bezier_path(x0,y0, x1,y1, x2,y2, x3,y3) -> str:
+    return f'M {x0:.2f} {y0:.2f} C {x1:.2f} {y1:.2f}, {x2:.2f} {y2:.2f}, {x3:.2f} {y3:.2f}'
+
+def build_svg(sign_width_in: float,
+              sign_height_in: float,
+              dpi: float,
+              approach_lanes: int,
+              downstream_lanes: int,
+              approach_to_downstream: Dict[int,int],
+              downstream_labels: Dict[int,str]) -> str:
+
+    W = in_to_px(sign_width_in, dpi)
+    H = in_to_px(sign_height_in, dpi)
+    svg_parts = []
+    svg_parts.append(svg_header(W, H))
+
+    rx = in_to_px(BORDER_RADIUS_IN, dpi)
+    svg_parts.append(rect(0, 0, W, H, rx=rx, fill=BG_COLOR))
+
+    top_padding = in_to_px(1.5, dpi)
+    top_font_px = in_to_px(TOP_LEGEND_LETTER_HEIGHT_IN, dpi)
+    sub_font_px = in_to_px(SUB_LEGEND_LETTER_HEIGHT_IN, dpi)
+
+    legend_center_x = W / 2.0
+    legend_y = top_padding + top_font_px / 2.0
+    if len(LEGEND_LINES) >= 1:
+        svg_parts.append(text(legend_center_x, legend_y, LEGEND_LINES[0], top_font_px))
+    if len(LEGEND_LINES) >= 2:
+        svg_parts.append(text(legend_center_x, legend_y + top_font_px, LEGEND_LINES[1], sub_font_px))
+
+    diagram_top = in_to_px(12, dpi)
+    diagram_bottom = H - in_to_px(4, dpi)
+    diagram_height = max(1.0, diagram_bottom - diagram_top)
+
+    lane_margin = in_to_px(MARGIN_IN, dpi)
+    usable_width = max(1.0, W - 2 * lane_margin)
+    approach_width = usable_width * 0.45
+    downstream_width = max(1.0, usable_width - approach_width)
+
+    approach_x = lane_margin
+    approach_y = diagram_top
+    approach_h = diagram_height
+    approach_lane_w = max(1.0, approach_width / max(1, approach_lanes))
+
+    downstream_x = approach_x + approach_width + in_to_px(1.0, dpi)
+    downstream_y = diagram_top
+    downstream_h = diagram_height
+    downstream_lane_w = max(1.0, downstream_width / max(1, downstream_lanes))
+
+    # approach separators
+    for i in range(1, approach_lanes):
+        x = approach_x + i * approach_lane_w
+        svg_parts.append(line(x, approach_y, x, approach_y + approach_h, FG_COLOR, in_to_px(LANE_SEPARATOR_WIDTH_IN, dpi)))
+
+    # downstream separators
+    for i in range(1, downstream_lanes):
+        x = downstream_x + i * downstream_lane_w
+        svg_parts.append(line(x, downstream_y, x, downstream_y + downstream_h, FG_COLOR, in_to_px(LANE_SEPARATOR_WIDTH_IN, dpi)))
+
+    svg_parts.append(rect(approach_x, approach_y, approach_width, approach_h, rx=in_to_px(0.2, dpi), fill="none", stroke=FG_COLOR, stroke_w=1))
+    svg_parts.append(rect(downstream_x, downstream_y, downstream_width, downstream_h, rx=in_to_px(0.2, dpi), fill="none", stroke=FG_COLOR, stroke_w=1))
+
+    def approach_center(i: int):
+        cx = approach_x + i * approach_lane_w + approach_lane_w / 2.0
+        cy = approach_y + approach_h * 0.6
+        return cx, cy
+
+    def downstream_center(j: int):
+        cx = downstream_x + j * downstream_lane_w + downstream_lane_w / 2.0
+        cy = downstream_y + downstream_h * 0.55
+        return cx, cy
+
+    # draw arrows
+    for ai in range(approach_lanes):
+        if ai not in approach_to_downstream:
+            continue
+        target = approach_to_downstream[ai]
+        if not (0 <= target < downstream_lanes):
+            # skip invalid mapping
+            continue
+        sx, sy = approach_center(ai)
+        tx, ty = downstream_center(target)
+
+        horizontal_offset = abs(tx - sx) * 0.6 + in_to_px(2.0, dpi)
+        if tx < sx:
+            c1x = sx - horizontal_offset
+            c2x = tx - horizontal_offset / 1.8
+        else:
+            c1x = sx + horizontal_offset
+            c2x = tx + horizontal_offset / 1.8
+        c1y = sy
+        c2y = ty
+
+        d = cubic_bezier_path(sx, sy, c1x, c1y, c2x, c2y, tx, ty)
+        arrow_stroke_w = max(1.0, in_to_px(0.18, dpi))
+        svg_parts.append(path(d, fill="none", stroke=FG_COLOR, stroke_w=arrow_stroke_w))
+
+        # arrowhead
+        vx = 3 * (tx - c2x)
+        vy = 3 * (ty - c2y)
+        vlen = hypot(vx, vy) or 1.0
+        ux = vx / vlen
+        uy = vy / vlen
+        ah_len = in_to_px(0.6, dpi)
+        ah_w = in_to_px(0.35, dpi)
+        bx = tx - ux * ah_len
+        by = ty - uy * ah_len
+        px = -uy
+        py = ux
+        p1x = bx + px * (ah_w / 2.0)
+        p1y = by + py * (ah_w / 2.0)
+        p2x = bx - px * (ah_w / 2.0)
+        p2y = by - py * (ah_w / 2.0)
+        arrow_head_d = f'M {tx:.2f} {ty:.2f} L {p1x:.2f} {p1y:.2f} L {p2x:.2f} {p2y:.2f} Z'
+        svg_parts.append(path(arrow_head_d, fill=FG_COLOR, stroke=None))
+
+    # downstream labels
+    label_font_px = in_to_px(SUB_LEGEND_LETTER_HEIGHT_IN * 0.9, dpi)
+    label_y = downstream_y + in_to_px(1.6, dpi)
+    for li in range(downstream_lanes):
+        if li in downstream_labels:
+            lx, _ = downstream_center(li)
+            svg_parts.append(text(lx, label_y, downstream_labels[li], label_font_px, anchor="middle", weight="bold", line_height_px=label_font_px * 1.0))
+
+    # caption
+    caption = "KEEP RIGHT WHEN TURNING"
+    caption_font_px = in_to_px(4.5, dpi)
+    svg_parts.append(text(W / 2.0, downstream_y + downstream_h + in_to_px(1.6, dpi), caption, caption_font_px, anchor="middle", weight="normal"))
+
+    svg_parts.append(svg_footer())
+    return "".join(svg_parts)
+
+def validate_mapping(mapping: Dict[int,int], approach_lanes: int, downstream_lanes: int) -> bool:
+    ok = True
+    for a, d in mapping.items():
+        if not (0 <= a < approach_lanes):
+            print(f"Warning: approach index {a} is outside 0..{approach_lanes-1}")
+            ok = False
+        if not (0 <= d < downstream_lanes):
+            print(f"Warning: downstream mapping {d} for approach {a} is outside 0..{downstream_lanes-1}")
+            ok = False
+    return ok
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate an overhead lane guidance sign SVG.")
+    parser.add_argument("--output", "-o", default="sign.svg", help="Output SVG filename")
+    parser.add_argument("--width", type=float, default=SIGN_WIDTH_IN, help="Sign width in inches")
+    parser.add_argument("--height", type=float, default=SIGN_HEIGHT_IN, help="Sign height in inches")
+    parser.add_argument("--dpi", type=float, default=DPI, help="DPI for pixel conversion (SVG remains vector)")
+    parser.add_argument("--approach-lanes", type=int, default=APPROACH_LANES, help="Number of approach lanes")
+    parser.add_argument("--downstream-lanes", type=int, default=DOWNSTREAM_LANES, help="Number of downstream lanes")
+    args = parser.parse_args()
+
+    # Use the module-level defaults for mapping/labels unless user edits the file
+    mapping = APPROACH_TO_DOWNSTREAM.copy()
+    labels = DOWNSTREAM_LABELS.copy()
+
+    validate_mapping(mapping, args.approach_lanes, args.downstream_lanes)
+    svg = build_svg(args.width, args.height, args.dpi, args.approach_lanes, args.downstream_lanes, mapping, labels)
+    with open(args.output, "w", encoding="utf-8") as f:
+        f.write(svg)
+    print(f"Wrote {args.output} ({args.width}\" x {args.height}\" at {args.dpi} DPI). Open it in a browser or vector editor.\n"
+          "Edit the constants at the top of this file to change default labels, fonts, or lane mappings.")
+
+if __name__ == "__main__":
+    main()
